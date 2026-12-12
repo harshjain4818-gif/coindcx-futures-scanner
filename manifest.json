@@ -1,0 +1,10 @@
+{
+  "name": "CoinDCX Futures Scanner",
+  "short_name": "CoinDCX Scanner",
+  "description": "CoinDCX Futures Breakout Alerts",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#111827"
+}
