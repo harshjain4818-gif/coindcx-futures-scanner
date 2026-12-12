@@ -1,6 +1,10 @@
-
+import os
+import json
 import time
 import requests
+import firebase_admin
+
+from firebase_admin import credentials, messaging
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -8,15 +12,49 @@ ACTIVE_URL = (
     "https://api.coindcx.com/exchange/v1/derivatives/"
     "futures/data/active_instruments"
 )
-
 CANDLE_URL = "https://public.coindcx.com/market_data/candlesticks"
 
 VOLUME_MULTIPLIER = 3.0
 LOOKBACK_CANDLES = 20
-TIMEFRAME_MINUTES = 15
 MAX_WORKERS = 8
 
 HEADERS = {"User-Agent": "CoinDCX-Futures-Scanner/1.0"}
+
+WEBSITE_URL = (
+    "https://harshjain4818-gif.github.io/"
+    "coindcx-futures-scanner/"
+)
+
+
+def send_notification(signal):
+    service_account = os.environ["FIREBASE_SERVICE_ACCOUNT"]
+    device_token = os.environ["FCM_TOKEN"]
+
+    if not firebase_admin._apps:
+        credentials_data = json.loads(service_account)
+        cred = credentials.Certificate(credentials_data)
+        firebase_admin.initialize_app(cred)
+
+    title = "🚀 CoinDCX Breakout Alert"
+    body = (
+        f"{signal['pair']} | Price: {signal['price']} | "
+        f"Volume: {signal['volume_ratio']:.2f}x average"
+    )
+
+    message = messaging.Message(
+        data={
+            "title": title,
+            "body": body,
+            "url": WEBSITE_URL
+        },
+        token=device_token,
+        webpush=messaging.WebpushConfig(
+            headers={"Urgency": "high"}
+        )
+    )
+
+    response = messaging.send(message)
+    print(f"Push notification sent. Message ID: {response}")
 
 
 def get_active_pairs():
@@ -32,8 +70,10 @@ def get_active_pairs():
     if not isinstance(pairs, list):
         raise ValueError("Unexpected active instruments response")
 
-    return [p for p in pairs if isinstance(p, str)
-            and p.endswith("_USDT")]
+    return [
+        p for p in pairs
+        if isinstance(p, str) and p.endswith("_USDT")
+    ]
 
 
 def get_15m_candles(pair):
@@ -62,7 +102,6 @@ def get_15m_candles(pair):
         return []
 
     raw.sort(key=lambda x: int(x.get("time", 0)))
-
     buckets = {}
 
     for c in raw:
@@ -71,11 +110,9 @@ def get_15m_candles(pair):
         if timestamp < 1000000000000:
             timestamp *= 1000
 
-        bucket = (
-            timestamp // (15 * 60 * 1000)
-        ) * (15 * 60 * 1000)
+        bucket = (timestamp // 900000) * 900000
 
-        if bucket + (15 * 60 * 1000) > now * 1000:
+        if bucket + 900000 > now * 1000:
             continue
 
         o = float(c["open"])
@@ -141,11 +178,13 @@ def check_breakout(pair):
         volume_ratio = current["volume"] / avg_volume
 
         breakout = current["close"] > previous_high
+
         strong_bullish = (
             current["close"] > current["open"]
             and body_ratio >= 0.60
             and close_position >= 0.75
         )
+
         volume_confirmed = volume_ratio >= VOLUME_MULTIPLIER
 
         if breakout and strong_bullish and volume_confirmed:
@@ -171,7 +210,6 @@ def main():
     print("Strategy: 15m bullish breakout + 3x volume")
 
     pairs = get_active_pairs()
-
     print(f"Active USDT Futures pairs found: {len(pairs)}")
 
     signals = []
@@ -184,11 +222,10 @@ def main():
 
         for future in as_completed(futures):
             result = future.result()
-
             if result:
                 signals.append(result)
 
-    print(f"\nScan completed. Signals: {len(signals)}")
+    print(f"Scan completed. Signals: {len(signals)}")
 
     for signal in signals:
         print("\n🚀 BULLISH BREAKOUT")
@@ -198,9 +235,13 @@ def main():
         print(f"Volume: {signal['volume_ratio']:.2f}x average")
         print(f"Candle: {signal['candle_time']}")
 
+        try:
+            send_notification(signal)
+        except Exception as error:
+            print(f"Notification failed for {signal['pair']}: {error}")
+
     print("\nScanner run finished.")
 
 
 if __name__ == "__main__":
     main()
-
