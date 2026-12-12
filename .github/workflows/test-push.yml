@@ -1,0 +1,49 @@
+
+name: Test Android Push Notification
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-push:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Firebase Admin
+        run: pip install firebase-admin
+
+      - name: Send Test Notification
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FCM_TOKEN: ${{ secrets.FCM_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import firebase_admin
+          from firebase_admin import credentials, messaging
+
+          account = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT"])
+          cred = credentials.Certificate(account)
+          firebase_admin.initialize_app(cred)
+
+          message = messaging.Message(
+              data={
+                  "title": "CoinDCX Scanner Test",
+                  "body": "Bhai, Android push notification successfully received!",
+                  "url": "https://coindcx.com/"
+              },
+              token=os.environ["FCM_TOKEN"],
+              webpush=messaging.WebpushConfig(
+                  headers={"Urgency": "high"}
+              )
+          )
+
+          result = messaging.send(message)
+          print("TEST PUSH SENT:", result)
+          PY
