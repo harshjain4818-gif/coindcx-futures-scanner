@@ -14,14 +14,27 @@ CANDLE_URL = "https://public.coindcx.com/market_data/candlesticks"
 LOOKBACK = 20
 VOLUME_MULTIPLIER = 3.0
 MAX_WORKERS = 8
+STATE_FILE = "scanner_state.json"
 
 HEADERS = {"User-Agent": "CoinDCX-Futures-Scanner/1.0"}
 
 
+def load_state():
+    try:
+        with open(STATE_FILE, "r") as f:
+            return set(json.load(f).get("sent", []))
+    except (FileNotFoundError, json.JSONDecodeError, AttributeError):
+        return set()
+
+
+def save_state(sent):
+    with open(STATE_FILE, "w") as f:
+        json.dump({"sent": sorted(sent)[-2000:]}, f)
+
+
 def init_firebase():
     if not firebase_admin._apps:
-        raw = os.environ["FIREBASE_SERVICE_ACCOUNT"]
-        account = json.loads(raw)
+        account = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT"])
         cred = credentials.Certificate(account)
         firebase_admin.initialize_app(cred)
 
@@ -65,13 +78,12 @@ def get_active_pairs():
 
 def get_15m_candles(pair):
     now = int(time.time())
-    start = now - (8 * 60 * 60)
 
     response = requests.get(
         CANDLE_URL,
         params={
             "pair": pair,
-            "from": start,
+            "from": now - 8 * 60 * 60,
             "to": now,
             "resolution": "5",
             "pcode": "f"
@@ -98,7 +110,6 @@ def get_15m_candles(pair):
 
         bucket = (timestamp // 900000) * 900000
 
-        # Ignore the currently forming 15-minute candle
         if bucket + 900000 > now * 1000:
             continue
 
@@ -137,7 +148,7 @@ def check_breakout(pair):
         previous = candles[-(LOOKBACK + 1):-1]
         current = candles[-1]
 
-        highest_previous = max(c["high"] for c in previous)
+        previous_high = max(c["high"] for c in previous)
         average_volume = sum(c["volume"] for c in previous) / LOOKBACK
 
         if average_volume <= 0:
@@ -148,19 +159,16 @@ def check_breakout(pair):
         if candle_range <= 0:
             return None
 
-        body = current["close"] - current["open"]
-        body_ratio = body / candle_range
-        close_position = (
-            current["close"] - current["low"]
-        ) / candle_range
-
+        body_ratio = (current["close"] - current["open"]) / candle_range
+        close_position = (current["close"] - current["low"]) / candle_range
         volume_ratio = current["volume"] / average_volume
 
-        breakout = current["close"] > highest_previous
-        strong_candle = body_ratio >= 0.60 and close_position >= 0.75
-        volume_confirmed = volume_ratio >= VOLUME_MULTIPLIER
-
-        if breakout and strong_candle and volume_confirmed:
+        if (
+            current["close"] > previous_high
+            and body_ratio >= 0.60
+            and close_position >= 0.75
+            and volume_ratio >= VOLUME_MULTIPLIER
+        ):
             return {
                 "pair": pair,
                 "price": current["close"],
@@ -177,21 +185,21 @@ def check_breakout(pair):
 def send_notification(signal):
     init_firebase()
 
-    device_token = os.environ["FCM_TOKEN"]
-
-    title = "CoinDCX Breakout Alert"
+    title = f"🚀 Breakout: {signal['pair']}"
     body = (
-        f"{signal['pair']} | Price: {signal['price']} | "
-        f"Volume: {signal['volume_ratio']:.2f}x average"
+        f"Price: {signal['price']} USDT | "
+        f"Volume: {signal['volume_ratio']:.2f}x average | "
+        f"15m bullish breakout"
     )
 
     message = messaging.Message(
         data={
             "title": title,
             "body": body,
-            "url": "https://coindcx.com/"
+            "url": "https://coindcx.com/",
+            "tag": f"{signal['pair']}-{signal['candle_time']}"
         },
-        token=device_token,
+        token=os.environ["FCM_TOKEN"],
         webpush=messaging.WebpushConfig(
             headers={"Urgency": "high"}
         )
@@ -203,41 +211,51 @@ def send_notification(signal):
 def main():
     print("Starting CoinDCX Futures Scanner...")
 
+    sent = load_state()
     pairs = get_active_pairs()
+
     print(f"Active USDT pairs found: {len(pairs)}")
 
     if not pairs:
-        print("No USDT pairs found. Check API response.")
+        print("No USDT pairs found. Stopping scan.")
         return
 
     signals = []
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
-        futures = {
-            executor.submit(check_breakout, pair): pair
-            for pair in pairs
-        }
+        jobs = [executor.submit(check_breakout, pair) for pair in pairs]
 
-        for future in as_completed(futures):
-            result = future.result()
-
+        for job in as_completed(jobs):
+            result = job.result()
             if result:
                 signals.append(result)
 
     print(f"Scan complete. Signals found: {len(signals)}")
 
+    new_signals = 0
+
     for signal in signals:
-        print(
-            f"BREAKOUT: {signal['pair']} | "
-            f"Price: {signal['price']} | "
-            f"Volume: {signal['volume_ratio']:.2f}x"
-        )
+        signal_id = f"{signal['pair']}:{signal['candle_time']}"
+
+        if signal_id in sent:
+            print(f"Duplicate skipped: {signal['pair']}")
+            continue
 
         try:
-            message_id = send_notification(signal)
-            print(f"Push sent: {message_id}")
+            result = send_notification(signal)
+            sent.add(signal_id)
+            new_signals += 1
+            print(
+                f"Push sent: {signal['pair']} | "
+                f"Price: {signal['price']} | "
+                f"Volume: {signal['volume_ratio']:.2f}x | "
+                f"ID: {result}"
+            )
         except Exception as error:
             print(f"Push failed for {signal['pair']}: {error}")
+
+    save_state(sent)
+    print(f"New notifications sent: {new_signals}")
 
 
 if __name__ == "__main__":
