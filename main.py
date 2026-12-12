@@ -12,7 +12,10 @@ ACTIVE_URL = "https://api.coindcx.com/exchange/v1/derivatives/futures/data/activ
 CANDLE_URL = "https://public.coindcx.com/market_data/candlesticks"
 
 LOOKBACK = 20
-VOLUME_MULTIPLIER = 3.0
+VOLUME_MULTIPLIER = 5.0
+MOVEMENT_CANDLES = 4
+MIN_MOVEMENT_PERCENT = 20.0
+
 MAX_WORKERS = 8
 STATE_FILE = "scanner_state.json"
 
@@ -142,7 +145,9 @@ def check_breakout(pair):
     try:
         candles = get_15m_candles(pair)
 
-        if len(candles) < LOOKBACK + 1:
+        required = max(LOOKBACK + 1, MOVEMENT_CANDLES + 1)
+
+        if len(candles) < required:
             return None
 
         previous = candles[-(LOOKBACK + 1):-1]
@@ -163,16 +168,27 @@ def check_breakout(pair):
         close_position = (current["close"] - current["low"]) / candle_range
         volume_ratio = current["volume"] / average_volume
 
+        old_close = candles[-(MOVEMENT_CANDLES + 1)]["close"]
+
+        if old_close <= 0:
+            return None
+
+        movement_percent = (
+            (current["close"] - old_close) / old_close
+        ) * 100
+
         if (
             current["close"] > previous_high
             and body_ratio >= 0.60
             and close_position >= 0.75
             and volume_ratio >= VOLUME_MULTIPLIER
+            and movement_percent >= MIN_MOVEMENT_PERCENT
         ):
             return {
                 "pair": pair,
                 "price": current["close"],
                 "volume_ratio": volume_ratio,
+                "movement_percent": movement_percent,
                 "candle_time": current["time"]
             }
 
@@ -189,6 +205,7 @@ def send_notification(signal):
     body = (
         f"Price: {signal['price']} USDT | "
         f"Volume: {signal['volume_ratio']:.2f}x average | "
+        f"Movement: {signal['movement_percent']:.2f}% | "
         f"15m bullish breakout"
     )
 
@@ -249,6 +266,7 @@ def main():
                 f"Push sent: {signal['pair']} | "
                 f"Price: {signal['price']} | "
                 f"Volume: {signal['volume_ratio']:.2f}x | "
+                f"Movement: {signal['movement_percent']:.2f}% | "
                 f"ID: {result}"
             )
         except Exception as error:
