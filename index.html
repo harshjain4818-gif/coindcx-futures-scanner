@@ -6,10 +6,15 @@
 </head>
 <body>
   <h2>CoinDCX Futures Scanner</h2>
-  <p>Receive futures breakout alerts on your phone.</p>
+  <p>Enable notifications to receive breakout alerts.</p>
 
   <button id="enable">Enable Notifications</button>
   <p id="status">Notifications not enabled yet.</p>
+
+  <textarea id="token" rows="6" style="width:100%;"
+    placeholder="Your private FCM token will appear here"></textarea>
+  <br><br>
+  <button id="copy">Copy FCM Token</button>
 
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js"></script>
@@ -27,15 +32,10 @@
     firebase.initializeApp(firebaseConfig);
     const messaging = firebase.messaging();
 
-    document.getElementById("enable").onclick = async function() {
+    document.getElementById("enable").onclick = async () => {
       const status = document.getElementById("status");
 
       try {
-        if (!("Notification" in window)) {
-          status.textContent = "Notifications not supported.";
-          return;
-        }
-
         const registration = await navigator.serviceWorker.register(
           "./firebase-messaging-sw.js"
         );
@@ -53,14 +53,32 @@
         });
 
         if (token) {
-          status.textContent = "Notification permission enabled. Token generated.";
-          console.log("FCM TOKEN:", token);
+          document.getElementById("token").value = token;
+          status.textContent = "FCM token generated successfully.";
         } else {
-          status.textContent = "FCM token not generated.";
+          status.textContent = "Token not generated.";
         }
-
       } catch (error) {
         status.textContent = "Error: " + error.message;
+      }
+    };
+
+    document.getElementById("copy").onclick = async () => {
+      const token = document.getElementById("token").value;
+      if (!token) {
+        document.getElementById("status").textContent =
+          "Generate token first.";
+        return;
+      }
+
+      try {
+        await navigator.clipboard.writeText(token);
+        document.getElementById("status").textContent =
+          "Token copied. Keep it private.";
+      } catch (error) {
+        document.getElementById("token").select();
+        document.getElementById("status").textContent =
+          "Select and copy the token manually.";
       }
     };
   </script>
