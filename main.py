@@ -12,9 +12,9 @@ ACTIVE_URL = "https://api.coindcx.com/exchange/v1/derivatives/futures/data/activ
 CANDLE_URL = "https://public.coindcx.com/market_data/candlesticks"
 
 LOOKBACK = 20
-VOLUME_MULTIPLIER = 5.0
+VOLUME_MULTIPLIER = 2.0
 MOVEMENT_CANDLES = 4
-MIN_MOVEMENT_PERCENT = 20.0
+MIN_MOVEMENT_PERCENT = 15.0
 
 MAX_WORKERS = 8
 STATE_FILE = "scanner_state.json"
@@ -159,13 +159,6 @@ def check_breakout(pair):
         if average_volume <= 0:
             return None
 
-        candle_range = current["high"] - current["low"]
-
-        if candle_range <= 0:
-            return None
-
-        body_ratio = (current["close"] - current["open"]) / candle_range
-        close_position = (current["close"] - current["low"]) / candle_range
         volume_ratio = current["volume"] / average_volume
 
         old_close = candles[-(MOVEMENT_CANDLES + 1)]["close"]
@@ -177,20 +170,32 @@ def check_breakout(pair):
             (current["close"] - old_close) / old_close
         ) * 100
 
-        if (
-            current["close"] > previous_high
-            and body_ratio >= 0.60
-            and close_position >= 0.75
-            and volume_ratio >= VOLUME_MULTIPLIER
-            and movement_percent >= MIN_MOVEMENT_PERCENT
-        ):
-            return {
-                "pair": pair,
-                "price": current["close"],
-                "volume_ratio": volume_ratio,
-                "movement_percent": movement_percent,
-                "candle_time": current["time"]
-            }
+        breakout = current["close"] > previous_high
+        volume_spike = volume_ratio >= VOLUME_MULTIPLIER
+        price_spike = movement_percent > MIN_MOVEMENT_PERCENT
+
+        matched_conditions = []
+
+        if breakout:
+            matched_conditions.append("20-candle breakout")
+
+        if price_spike:
+            matched_conditions.append("15%+ price movement")
+
+        if volume_spike:
+            matched_conditions.append("2x volume spike")
+
+        if not matched_conditions:
+            return None
+
+        return {
+            "pair": pair,
+            "price": current["close"],
+            "volume_ratio": volume_ratio,
+            "movement_percent": movement_percent,
+            "matched_conditions": matched_conditions,
+            "candle_time": current["time"]
+        }
 
     except Exception as error:
         print(f"Error scanning {pair}: {error}")
@@ -201,12 +206,13 @@ def check_breakout(pair):
 def send_notification(signal):
     init_firebase()
 
-    title = f"🚀 Breakout: {signal['pair']}"
+    title = f"🚀 Signal: {signal['pair']}"
+
     body = (
         f"Price: {signal['price']} USDT | "
-        f"Volume: {signal['volume_ratio']:.2f}x average | "
+        f"Volume: {signal['volume_ratio']:.2f}x | "
         f"Movement: {signal['movement_percent']:.2f}% | "
-        f"15m bullish breakout"
+        f"Signal: {', '.join(signal['matched_conditions'])}"
     )
 
     message = messaging.Message(
@@ -262,13 +268,16 @@ def main():
             result = send_notification(signal)
             sent.add(signal_id)
             new_signals += 1
+
             print(
                 f"Push sent: {signal['pair']} | "
                 f"Price: {signal['price']} | "
                 f"Volume: {signal['volume_ratio']:.2f}x | "
                 f"Movement: {signal['movement_percent']:.2f}% | "
+                f"Conditions: {', '.join(signal['matched_conditions'])} | "
                 f"ID: {result}"
             )
+
         except Exception as error:
             print(f"Push failed for {signal['pair']}: {error}")
 
