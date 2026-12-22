@@ -12,7 +12,7 @@ ACTIVE_URL = "https://api.coindcx.com/exchange/v1/derivatives/futures/data/activ
 CANDLE_URL = "https://public.coindcx.com/market_data/candlesticks"
 
 LOOKBACK = 20
-VOLUME_MULTIPLIER = 2.0
+VOLUME_MULTIPLIER = 6.0
 MOVEMENT_CANDLES = 4
 MIN_MOVEMENT_PERCENT = 15.0
 
@@ -183,7 +183,7 @@ def check_breakout(pair):
             matched_conditions.append("15%+ price movement")
 
         if volume_spike:
-            matched_conditions.append("2x volume spike")
+            matched_conditions.append("6x volume spike")
 
         if not matched_conditions:
             return None
